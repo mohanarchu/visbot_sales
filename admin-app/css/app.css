@@ -195,3 +195,131 @@ tr.is-dim > td { opacity: .55; }
   .pager .spacer { margin-left: 0; }
   .per-page { margin-left: 0; }
 }
+
+/* Who holds a lead: one chip per person, wrapping rather than stretching the
+   table column. Used in the leads table and on the lead's own page. */
+.who {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  max-width: 220px;
+}
+
+/* ------------------------------------------------------------ follow-ups bell
+   A count in the header, and the list of what is due hanging under it. */
+.bellwrap { position: relative; display: inline-flex; }
+
+.bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: #fff;
+  color: var(--muted);
+  cursor: pointer;
+}
+.bell:hover { color: var(--ink); border-color: var(--red); }
+.bell.has-due { color: var(--red); border-color: var(--red); }
+
+.bell-n {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--red);
+  color: #fff;
+  font-size: .68rem;
+  font-weight: 800;
+  line-height: 17px;
+  text-align: center;
+}
+
+.due-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  width: min(360px, calc(100vw - 2rem));
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  box-shadow: 0 14px 40px rgba(16, 24, 40, .14);
+  overflow: hidden;
+}
+
+.due-top {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .6rem .75rem;
+  border-bottom: 1px solid var(--line);
+  font-size: .9rem;
+}
+.due-top .spacer { margin-left: auto; }
+.due-top .is-on { color: var(--red); }
+
+.due-body { max-height: min(60vh, 420px); overflow-y: auto; }
+
+/* The scroll area's own rows, and one bucket of them. */
+.due-rows { display: block; }
+.due-group + .due-group { border-top: 1px solid var(--line); }
+
+.due-head {
+  padding: .5rem .75rem .3rem;
+  font-size: .7rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  font-weight: 800;
+  color: var(--muted);
+}
+.due-head.is-late { color: var(--red); }
+.due-head.is-soon { color: var(--faint); }
+
+.due-item {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .5rem .75rem;
+  border-top: 1px solid var(--line);
+  text-decoration: none;
+  color: inherit;
+}
+.due-item:first-of-type { border-top: 0; }
+.due-item:hover { background: var(--red-050); }
+
+.due-who { display: flex; flex-direction: column; min-width: 0; }
+.due-name { font-size: .9rem; font-weight: 700; }
+.due-sub {
+  font-size: .78rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.due-when { margin-left: auto; flex: none; }
+
+.due-empty { padding: 1.4rem .9rem; text-align: center; color: var(--muted); }
+.due-empty p { margin: .45rem 0 0; font-size: .88rem; }
+.due-empty p.muted { font-size: .8rem; }
+
+.due-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: .6rem;
+  border-top: 1px solid var(--line);
+  background: var(--line-2);
+  font-size: .85rem;
+  font-weight: 700;
+  color: var(--red);
+  text-decoration: none;
+}
+.due-foot:hover { background: var(--red-050); }

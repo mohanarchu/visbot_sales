@@ -4,6 +4,7 @@ const router = require("express").Router();
 const db = require("../db");
 const { flash, trim } = require("../admin-util");
 const M = require("../leads-meta");
+const A = require("../assignees");
 const ST = require("../states");
 
 const PER_PAGE = 25;
@@ -207,6 +208,10 @@ router.post("/:id?", async (req, res, next) => {
         `UPDATE leads SET name=$1, phone=$2, email=$3, company=$4, city=$5, state=$6,
          interest=$7, message=$8, source=$9, status=$10, priority=$11, owner=$12,
          next_followup=$13, updated_at=now() WHERE id=$14`, [...vals, req.params.id]);
+      // This older form still saves a typed-in owner name. Where the lead has
+      // been handed to real accounts, their names are put back: the panel at /
+      // is where assignment is done now.
+      await A.resync([Number(req.params.id)]);
       flash(req, `Lead “${vals[0]}” saved.`);
       return res.redirect("/admin/leads/" + req.params.id);
     }

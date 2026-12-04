@@ -737,7 +737,8 @@ code {
 /* ---------- the states a user covers ------------------------------------ */
 .toolbar--tight { margin-bottom: .6rem; }
 
-.state-head {
+/* Shared by the state list on a user and the sales people on a lead. */
+.state-head, .pick-head {
   font-size: .72rem;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -745,16 +746,16 @@ code {
   color: var(--muted);
   margin: .9rem 0 .45rem;
 }
-.state-head:first-child { margin-top: 0; }
+.state-head:first-child, .pick-head:first-child { margin-top: 0; }
 
-/* Thirty-six of these, so they go as wide as the panel allows and no wider. */
-.state-grid {
+/* Thirty-six states, or a sales team: as wide as the panel allows, no wider. */
+.state-grid, .pick-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: .3rem .9rem;
 }
 
-.state-pick {
+.state-pick, .pick-item {
   display: flex;
   align-items: center;
   gap: .5rem;
@@ -763,10 +764,14 @@ code {
   cursor: pointer;
   border-radius: var(--r-sm);
 }
-.state-pick:hover { background: var(--red-050); }
-.state-pick input { accent-color: var(--red); width: 15px; height: 15px; flex: none; }
-.state-pick span { line-height: 1.3; }
+.state-pick:hover, .pick-item:hover { background: var(--red-050); }
+.state-pick input, .pick-item input {
+  accent-color: var(--red); width: 15px; height: 15px; flex: none;
+}
+.state-pick span, .pick-item span { line-height: 1.3; }
+/* The role, after the name. */
+.pick-item .pick-sub { color: var(--muted); font-size: .8rem; }
 
 @media (max-width: 560px) {
-  .state-grid { grid-template-columns: 1fr; }
+  .state-grid, .pick-grid { grid-template-columns: 1fr; }
 }

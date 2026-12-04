@@ -15,6 +15,8 @@ const M = require("../leads-meta");
 const U = require("../users");
 const ST = require("../states");
 const svc = require("../service-settings");
+const R = require("../referrals");
+const A = require("../assignees");
 
 const ok = (res, data, extra) => res.json(Object.assign({ data }, extra || {}));
 const fail = (res, code, message) => res.status(code).json({ error: { message } });
@@ -69,6 +71,7 @@ router.get("/", (req, res) => {
       "GET  /api/app/bootstrap",
       "GET  /api/app/dashboard",
       "GET  /api/app/leads?status=&q=&due=&page=",
+      "GET  /api/app/referrers",
       "POST /api/app/leads",
       "GET  /api/app/leads/:id",
       "PUT  /api/app/leads/:id",
@@ -169,11 +172,9 @@ router.post("/me/password", async (req, res, next) => {
 // afterwards, so nothing can leak through a filter.
 function scope(req, params, alias = "l") {
   if (U.leadScope(req.user.role) !== "own") return "";
-  params.push(req.user.id);
-  const p = `$${params.length}`;
-  return `(${alias}.owner_user_id = ${p}
-           OR (${alias}.owner_user_id IS NULL
-               AND ${alias}.state_id IN (SELECT state_id FROM user_states WHERE user_id = ${p})))`;
+  // A lead can be held by several people at once, so this asks whether they
+  // are one of them. Kept in server/assignees.js, with the panel's own queries.
+  return A.scopeClause(req.user.id, params, alias);
 }
 
 const canSeeAllLeads = (req) => U.leadScope(req.user.role) === "all";
@@ -200,6 +201,9 @@ router.get("/bootstrap", async (req, res, next) => {
       states: await ST.list(),
       my_states: await ST.forUser(req.user.id),
       can_assign: canSeeAllLeads(req),
+      // What a referral fee can be. A fixed vocabulary, so it belongs here;
+      // the referrers themselves come from /referrers, which is not cached.
+      referral_kinds: R.KINDS,
       team: canSeeAllLeads(req)
         ? (await U.assignable()).map((u) => ({ id: u.id, name: u.name, role: u.role }))
         : [],
@@ -243,7 +247,28 @@ router.get("/dashboard", async (req, res, next) => {
 // ---------------------------------------------------------------- leads
 const leadCols = `l.id, l.name, l.phone, l.email, l.company, l.city, l.state,
                   l.interest, l.message, l.source, l.status, l.priority, l.owner,
-                  l.owner_user_id, l.next_followup, l.created_at, l.updated_at`;
+                  l.owner_user_id, l.next_followup, l.created_at, l.updated_at,
+                  l.referrer_id, l.referral_kind, l.referral_value,
+                  (SELECT coalesce(json_agg(json_build_object('id', u.id, 'name', u.name,
+                                                              'role', u.role)
+                                            ORDER BY u.name, u.id), '[]'::json)
+                     FROM lead_owners lo JOIN users u ON u.id = lo.user_id
+                    WHERE lo.lead_id = l.id) AS assignees,
+                  (SELECT rf.name FROM referrers rf WHERE rf.id = l.referrer_id) AS referrer_name,
+                  (SELECT rf.phone FROM referrers rf WHERE rf.id = l.referrer_id) AS referrer_phone`;
+
+// The referrers already on file, for the "Referred by" box on the lead form.
+//
+// Fetched when the form opens rather than carried in /bootstrap, because a
+// referral lead creates a referrer: a cached list would not hold the person a
+// rep entered a minute ago.
+router.get("/referrers", async (req, res, next) => {
+  try {
+    const rows = (await db.query(
+      "SELECT id, name, phone FROM referrers WHERE active ORDER BY name LIMIT 1000")).rows;
+    ok(res, rows);
+  } catch (e) { next(e); }
+});
 
 router.get("/leads", async (req, res, next) => {
   try {
@@ -320,19 +345,20 @@ router.get("/leads/:id(\\d+)", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Who a lead belongs to. A sales user may only ever hold their own leads, so
-// their own id is forced whatever the request asked for.
-async function ownerFor(req, body, existing) {
-  if (!canSeeAllLeads(req)) return { id: req.user.id, owner: req.user.name };
-  const raw = body.owner_user_id;
-  if (raw === undefined) {
-    return existing
-      ? { id: existing.owner_user_id, owner: existing.owner }
-      : { id: req.user.id, owner: req.user.name };
+// Who a lead is handed to, as a list of user ids.
+//
+// A sales user may only ever hold their own leads, so their own id is forced
+// whatever the request asked for. A manager or an admin may name several
+// people, or nobody.
+//
+// `null` means the request said nothing about it: on an edit that leaves the
+// assignment exactly as it was, so the app can send a single changed field.
+function ownersFor(req, body, existing) {
+  if (!canSeeAllLeads(req)) return existing ? null : [req.user.id];
+  if (!A.mentioned(body)) {
+    return existing ? null : [req.user.id];
   }
-  if (raw === null || raw === "" || !/^\d+$/.test(String(raw))) return { id: null, owner: null };
-  const u = await U.findById(Number(raw));
-  return u ? { id: u.id, owner: u.name } : { id: null, owner: null };
+  return A.idsIn(body);
 }
 
 router.post("/leads", async (req, res, next) => {
@@ -343,23 +369,36 @@ router.post("/leads", async (req, res, next) => {
     if (!trim(b.phone) && !trim(b.email)) {
       return fail(res, 400, "Add a phone number or an email address, so the lead can be followed up.");
     }
-    const own = await ownerFor(req, b, null);
+    // Resolved before the insert so a refused fee stops the lead, rather than
+    // saving a referral lead with nobody to pay.
+    const ref = await R.fieldsFor(b);
+    if (!ref.ok) return fail(res, 400, ref.message);
+
     const { rows } = await db.query(
       `INSERT INTO leads (name, phone, email, company, city, state, interest, message,
-         source, status, priority, owner, owner_user_id, next_followup)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+         source, status, priority, next_followup,
+         referrer_id, referral_kind, referral_value)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
       [name, trim(b.phone), trim(b.email), trim(b.company), trim(b.city), trim(b.state),
         trim(b.interest), trim(b.message),
         M.isSource(b.source) ? b.source : "app",
         M.isStatus(b.status) ? b.status : "new",
         M.isPriority(b.priority) ? b.priority : "medium",
-        own.owner, own.id, trim(b.next_followup)]);
+        trim(b.next_followup),
+        ref.referrer_id, ref.kind, ref.value]);
+
+    const held = await A.setFor(rows[0].id, ownersFor(req, b, null) || [], { by: req.user.id });
 
     await db.query(
       "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'created',$3,$4)",
       [rows[0].id, `Lead added from the sales app by ${req.user.name}.`, req.user.id, req.user.name]);
+    if (held.people.length > 1 || (held.people.length === 1 && held.people[0].id !== req.user.id)) {
+      await db.query(
+        "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
+        [rows[0].id, "Assigned to " + held.owner + ".", req.user.id, req.user.name]);
+    }
 
-    ok(res, { id: rows[0].id }, { message: `${name} added.` });
+    ok(res, { id: rows[0].id, assignees: held.people }, { message: `${name} added.` });
   } catch (e) { next(e); }
 });
 
@@ -374,30 +413,65 @@ router.put("/leads/:id(\\d+)", async (req, res, next) => {
     // Anything left out of the request keeps the value it already had, so the
     // app can send a single edited field.
     const keep = (key, value) => (value === undefined ? existing[key] : trim(value));
-    const own = await ownerFor(req, b, existing);
+    const owners = ownersFor(req, b, existing);
+    const source = M.isSource(b.source) ? b.source : existing.source;
+
+    // Moving a lead off "Referral" has to clear the fee with it, or the lead
+    // would go on owing a commission for a referral it no longer claims.
+    //
+    // A request that says nothing about the referral leaves it alone, so the app
+    // can still send a single edited field. The fee kind and its figure are read
+    // as a pair: "not agreed yet" arrives as an empty kind, and pairing them
+    // keeps that from colliding with the amount already on file.
+    let ref;
+    if (source !== "referral") {
+      ref = { referrer_id: null, kind: null, value: null };
+    } else if (b.referrer_name === undefined && b.referrer_phone === undefined &&
+               b.referral_kind === undefined && b.referral_value === undefined) {
+      ref = { referrer_id: existing.referrer_id, kind: existing.referral_kind,
+              value: existing.referral_value };
+    } else {
+      const fee = b.referral_kind !== undefined || b.referral_value !== undefined;
+      const got = await R.fieldsFor({
+        source: "referral",
+        referrer_name: b.referrer_name === undefined ? existing.referrer_name : b.referrer_name,
+        referrer_phone: b.referrer_phone === undefined ? existing.referrer_phone : b.referrer_phone,
+        referral_kind: fee ? b.referral_kind : existing.referral_kind,
+        referral_value: fee ? b.referral_value : existing.referral_value,
+      });
+      if (!got.ok) return fail(res, 400, got.message);
+      ref = got;
+    }
 
     const { rows } = await db.query(
-      // The referral columns are not editable from the sales app, but a rep can
-      // change the source. Moving a lead off "Referral" has to clear the fee
-      // with it, or the lead would go on owing a commission for a referral it
-      // no longer claims. $9 is the source being saved.
       `UPDATE leads SET name=$1, phone=$2, email=$3, company=$4, city=$5, state=$6,
          interest=$7, message=$8, source=$9, status=$10, priority=$11,
-         owner=$12, owner_user_id=$13, next_followup=$14,
-         referrer_id    = CASE WHEN $9 = 'referral' THEN referrer_id    ELSE NULL END,
-         referral_kind  = CASE WHEN $9 = 'referral' THEN referral_kind  ELSE NULL END,
-         referral_value = CASE WHEN $9 = 'referral' THEN referral_value ELSE NULL END,
+         next_followup=$12,
+         referrer_id=$14, referral_kind=$15, referral_value=$16,
          updated_at=now()
-       WHERE id=$15 RETURNING id`,
+       WHERE id=$13 RETURNING id`,
       [name, keep("phone", b.phone), keep("email", b.email), keep("company", b.company),
         keep("city", b.city), keep("state", b.state), keep("interest", b.interest),
         keep("message", b.message),
-        M.isSource(b.source) ? b.source : existing.source,
+        source,
         M.isStatus(b.status) ? b.status : existing.status,
         M.isPriority(b.priority) ? b.priority : existing.priority,
-        own.owner, own.id,
         b.next_followup === undefined ? existing.next_followup : trim(b.next_followup),
-        existing.id]);
+        existing.id,
+        ref.referrer_id, ref.kind, ref.value]);
+
+    // Null means the request was silent about it, which leaves the lead with
+    // whoever already had it — including the rep making the edit, who would
+    // otherwise hand their own lead away by saving a phone number.
+    if (owners) {
+      const held = await A.setFor(existing.id, owners, { by: req.user.id });
+      const note = A.noteFor(held);
+      if (note) {
+        await db.query(
+          "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
+          [existing.id, note, req.user.id, req.user.name]);
+      }
+    }
 
     ok(res, { id: rows[0].id }, { message: `${name} saved.` });
   } catch (e) { next(e); }

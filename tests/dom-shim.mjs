@@ -36,6 +36,14 @@ class Node {
   set textContent(v) { this._text = String(v); this.children = []; }
   set innerHTML(v) { this._text = String(v).replace(/<[^>]*>/g, ""); }
   get firstChild() { return this.children[0] || null; }
+  // `hidden` is an attribute and a property, and setting the property clears
+  // the attribute. Code that hides a panel reads it back, so the shim has to
+  // reflect it the way a browser does.
+  get hidden() { return this.getAttribute("hidden") !== null; }
+  set hidden(v) {
+    if (v) this.setAttribute("hidden", "");
+    else delete this.attrs.hidden;
+  }
   get value() {
     if (this._value !== undefined) return this._value;
     if (this.tagName === "SELECT") {

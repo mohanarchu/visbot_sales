@@ -10,10 +10,13 @@ node tests/enquiry-form.mjs     # the website's enquiry form: posts, confirms, n
 node tests/state-field.mjs      # the admin panel's state picker
 node tests/pager.mjs            # the pager: what it renders, and the links it points at
 node tests/referrals-ui.mjs      # the referral questions and pages, and that their classes exist
+node tests/assign-due-ui.mjs    # the multi-person assignee picker, and the follow-ups bell
 bash tests/territory.sh         # states, who covers what, and the lead list each rep gets
 bash tests/pagination.sh        # every list pages, honours ?per_page, and ?all=1 still works
 bash tests/date-filter.sh       # the lead date filter, including what "today" means in Coimbatore
 bash tests/referrals.sh         # referral leads: who referred them, and what the fee is
+bash tests/app-referrals.sh     # the same, added and edited from the sales app
+bash tests/assignees.sh         # a lead shared between sales people, and what is due to be chased
 bash tests/whatsapp-webhook.sh  # WhatsApp messages becoming leads, without duplicates
 ```
 
@@ -30,11 +33,12 @@ form can be checked without a browser. It covers the two paths that matter: a
 lead reaching the server, and a failure the visitor is actually told about
 rather than a confirmation for an enquiry that was never recorded.
 
-`pager.mjs` and `referrals-ui.mjs` run the panel's own modules in node against
-`dom-shim.mjs`, a small stand-in for the browser. They cover the things that are
-invisible when they break: a pager that renders nothing, and a required field
-left switched on inside a hidden section, which blocks a form with nothing on
-screen to say why.
+`pager.mjs`, `referrals-ui.mjs` and `assign-due-ui.mjs` run the panel's own
+modules in node against `dom-shim.mjs`, a small stand-in for the browser. They
+cover the things that are invisible when they break: a pager that renders
+nothing, a required field left switched on inside a hidden section, which blocks
+a form with nothing on screen to say why, a picker that sends one id when
+several people are ticked, and a class name no stylesheet defines.
 
 `territory.sh` reads the administrator's credentials from `server/.env`, signs
 in to the panel, creates a couple of sales accounts and some leads, checks what

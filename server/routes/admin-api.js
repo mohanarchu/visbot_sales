@@ -10,6 +10,7 @@ const meta = require("../meta");
 const F = require("../format");
 const { pageOf, countOf } = require("../paging");
 const R = require("../referrals");
+const A = require("../assignees");
 const {
   upload, listImages, linesToFeatures, linesToSpecs, linesToPhones,
   pickImage, intOr0, trim,
@@ -334,7 +335,13 @@ router.delete("/users/:id(\\d+)", async (req, res, next) => {
     }
     // Leads and reviews keep their history: the schema sets the link to NULL
     // rather than removing anything the user touched.
+    //
+    // Their assignments do go, so a lead they shared with somebody else is put
+    // back in step afterwards — otherwise it would still read as theirs.
+    const shared = (await db.query(
+      "SELECT lead_id FROM lead_owners WHERE user_id = $1", [id])).rows.map((r) => r.lead_id);
     await U.remove(id);
+    if (shared.length) await A.resync(shared);
     ok(res, { deleted: true }, { message: `${existing.name} has been removed.` });
   } catch (e) { next(e); }
 });
@@ -448,6 +455,60 @@ router.get("/dashboard", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---------- follow-ups due ----------
+// The bell in the panel's header. Everything whose follow-up date has arrived
+// and has not been closed, oldest first, in three buckets the panel shows
+// differently: late, today, and the next few days.
+//
+// Dates are compared in Indian time, not the server's: a follow-up set for
+// today is due today in Coimbatore, whatever UTC thinks.
+const SOON_DAYS = 3;
+
+router.get("/followups", async (req, res, next) => {
+  try {
+    const mine = /^\d+$/.test(req.query.owner || "") ? req.query.owner : "";
+    const params = [SOON_DAYS];
+    let whose = "";
+    if (mine) {
+      params.push(mine);
+      whose = `AND EXISTS (SELECT 1 FROM lead_owners lo
+                            WHERE lo.lead_id = l.id AND lo.user_id = $${params.length})`;
+    }
+
+    const rows = (await db.query(
+      `WITH today AS (SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS d)
+       SELECT l.id, l.name, l.phone, l.company, l.city, l.status, l.priority,
+              l.owner, l.next_followup,
+              (l.next_followup - today.d)::int AS in_days,
+              CASE WHEN l.next_followup < today.d THEN 'late'
+                   WHEN l.next_followup = today.d THEN 'today'
+                   ELSE 'soon' END AS bucket
+         FROM leads l, today
+        WHERE l.next_followup IS NOT NULL
+          AND l.status NOT IN ('won','lost')
+          AND l.next_followup <= today.d + $1::int ${whose}
+        ORDER BY l.next_followup,
+                 CASE l.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                 l.id`, params)).rows;
+
+    const people = await A.forLeads(rows.map((r) => r.id));
+    const list = rows.map((r) => A.withPeople(r, people[r.id]));
+    const of = (b) => list.filter((r) => r.bucket === b);
+    const late = of("late");
+    const today = of("today");
+    const soon = of("soon");
+
+    ok(res, { late, today, soon }, {
+      counts: {
+        // What the badge shows: what is already due, not what is coming.
+        due: late.length + today.length,
+        late: late.length, today: today.length, soon: soon.length,
+      },
+      soon_days: SOON_DAYS,
+    });
+  } catch (e) { next(e); }
+});
+
 // ---------- leads ----------
 router.get("/leads", async (req, res, next) => {
   try {
@@ -459,6 +520,8 @@ router.get("/leads", async (req, res, next) => {
       state: req.query.state === "none" ? "none"
         : (/^\d+$/.test(req.query.state || "") ? req.query.state : ""),
       due: req.query.due === "1" || req.query.due === "true",
+      owner: req.query.owner === "none" ? "none"
+        : (/^\d+$/.test(req.query.owner || "") ? req.query.owner : ""),
       open: req.query.open === "1" || req.query.open === "true",
       period: PERIODS.includes(req.query.period) ? req.query.period : "",
       from: isDate(req.query.from) ? req.query.from : "",
@@ -489,6 +552,15 @@ router.get("/leads", async (req, res, next) => {
                    OR l.city ILIKE $${i} OR l.message ILIKE $${i})`);
     }
     if (f.due) where.push("l.next_followup IS NOT NULL AND l.next_followup <= current_date AND l.status NOT IN ('won','lost')");
+    // Whose lead it is. A lead can be held by several people at once, so this
+    // asks whether they are one of them rather than comparing a single column.
+    if (f.owner === "none") {
+      where.push("NOT EXISTS (SELECT 1 FROM lead_owners lo WHERE lo.lead_id = l.id)");
+    } else if (f.owner) {
+      params.push(f.owner);
+      where.push(`EXISTS (SELECT 1 FROM lead_owners lo
+                           WHERE lo.lead_id = l.id AND lo.user_id = $${params.length})`);
+    }
     if (f.open) where.push("l.status NOT IN ('won','lost')");
 
     // When the lead arrived. Dates are compared in Indian time, not the
@@ -514,10 +586,14 @@ router.get("/leads", async (req, res, next) => {
                 l.created_at DESC
        ${p.sql}`, params)).rows;
 
+    // Who holds each lead on this page, in one query rather than one per row.
+    const people = await A.forLeads(rows.map((r) => r.id));
+    const withOwners = rows.map((r) => A.withPeople(r, people[r.id]));
+
     const tabCounts = (await db.query("SELECT status, count(*)::int AS n FROM leads GROUP BY status")).rows
       .reduce((a, r) => (a[r.status] = r.n, a), {});
 
-    ok(res, rows, {
+    ok(res, withOwners, {
       meta: p.meta,
       tab_counts: tabCounts,
       all_count: Object.values(tabCounts).reduce((a, b) => a + b, 0),
@@ -574,23 +650,14 @@ router.get("/leads/:id", async (req, res, next) => {
     const notes = (await db.query(
       "SELECT * FROM lead_notes WHERE lead_id=$1 ORDER BY created_at DESC, id DESC",
       [req.params.id])).rows;
-    ok(res, { lead: r.rows[0], notes });
+    ok(res, { lead: A.withPeople(r.rows[0], await A.forLead(r.rows[0].id)), notes });
   } catch (e) { next(e); }
 });
 
-// A lead can be assigned to a user. The free-text `owner` column is kept in step
-// with that user's name, so the older pages, the CSV export and anything reading
-// the table directly keep working.
-async function assignment(b) {
-  const raw = b.owner_user_id;
-  if (raw === undefined || raw === null || raw === "" || !/^\d+$/.test(String(raw))) {
-    return { id: null, owner: trim(b.owner) };
-  }
-  const u = await U.findById(Number(raw));
-  return u ? { id: u.id, owner: u.name } : { id: null, owner: trim(b.owner) };
-}
-
-function leadValues(b, a, ref) {
+// Who holds the lead is written by server/assignees.js, right after the lead
+// itself is saved: `owner` and `owner_user_id` are not in the statements below,
+// so there is one writer for them and they cannot drift.
+function leadValues(b, ref) {
   return [
     (b.name || "").trim(),
     trim(b.phone), trim(b.email), trim(b.company), trim(b.city), trim(b.state),
@@ -598,7 +665,7 @@ function leadValues(b, a, ref) {
     M.isSource(b.source) ? b.source : "other",
     M.isStatus(b.status) ? b.status : "new",
     M.isPriority(b.priority) ? b.priority : "medium",
-    a.owner, trim(b.next_followup), a.id,
+    trim(b.next_followup),
     // Null on anything that is not a referral, so a lead moved off "Referral"
     // stops owing a commission.
     ref.referrer_id, ref.kind, ref.value,
@@ -612,16 +679,28 @@ router.post("/leads", async (req, res, next) => {
     if (!(req.body.name || "").trim()) return fail(res, 400, "A lead needs at least a name.");
     const ref = await R.fieldsFor(req.body);
     if (!ref.ok) return fail(res, 400, ref.message);
-    const vals = leadValues(req.body, await assignment(req.body), ref);
+    const vals = leadValues(req.body, ref);
     const r = await db.query(
       `INSERT INTO leads (name, phone, email, company, city, state, interest, message,
-         source, status, priority, owner, next_followup, owner_user_id,
+         source, status, priority, next_followup,
          referrer_id, referral_kind, referral_value)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`, vals);
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`, vals);
+    const held = await A.setFor(r.rows[0].id, A.idsIn(req.body),
+      { by: req.user.id, freeText: trim(req.body.owner) });
     await db.query(
       "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'created',$3,$4)",
       [r.rows[0].id, "Lead added manually in the admin panel.", req.user.id, req.user.name]);
-    ok(res, { id: r.rows[0].id }, { message: `Lead “${vals[0]}” created.` });
+    if (held.people.length) {
+      await db.query(
+        "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
+        [r.rows[0].id, "Assigned to " + held.owner + ".", req.user.id, req.user.name]);
+    }
+    ok(res, { id: r.rows[0].id, assignees: held.people }, {
+      message: `Lead “${vals[0]}” created.`
+        + (held.people.length
+          ? ` ${held.owner} ${held.people.length === 1 ? "sees" : "see"} it in the sales app.`
+          : ""),
+    });
   } catch (e) { next(e); }
 });
 
@@ -630,15 +709,28 @@ router.put("/leads/:id", async (req, res, next) => {
     if (!(req.body.name || "").trim()) return fail(res, 400, "A lead needs at least a name.");
     const ref = await R.fieldsFor(req.body);
     if (!ref.ok) return fail(res, 400, ref.message);
-    const vals = leadValues(req.body, await assignment(req.body), ref);
+    const vals = leadValues(req.body, ref);
     const r = await db.query(
       `UPDATE leads SET name=$1, phone=$2, email=$3, company=$4, city=$5, state=$6,
-         interest=$7, message=$8, source=$9, status=$10, priority=$11, owner=$12,
-         next_followup=$13, owner_user_id=$14,
-         referrer_id=$15, referral_kind=$16, referral_value=$17,
-         updated_at=now() WHERE id=$18 RETURNING id`,
+         interest=$7, message=$8, source=$9, status=$10, priority=$11,
+         next_followup=$12,
+         referrer_id=$13, referral_kind=$14, referral_value=$15,
+         updated_at=now() WHERE id=$16 RETURNING id`,
       [...vals, req.params.id]);
     if (!r.rows.length) return fail(res, 404, "Lead not found.");
+
+    // An edit that says nothing about who holds the lead leaves them alone, so
+    // a caller can send one changed field without clearing the assignment.
+    if (A.mentioned(req.body)) {
+      const held = await A.setFor(req.params.id, A.idsIn(req.body),
+        { by: req.user.id, freeText: trim(req.body.owner) });
+      const note = A.noteFor(held);
+      if (note) {
+        await db.query(
+          "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
+          [req.params.id, note, req.user.id, req.user.name]);
+      }
+    }
     ok(res, { id: r.rows[0].id }, { message: `Lead “${vals[0]}” saved.` });
   } catch (e) { next(e); }
 });
@@ -651,32 +743,38 @@ router.delete("/leads/:id", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Handing a lead to somebody, on its own. A full save is not needed, so this
-// can sit on the lead itself rather than behind the edit form.
+// Handing a lead over, on its own. A full save is not needed, so this can sit
+// on the lead itself rather than behind the edit form. Takes a list: a lead can
+// be worked by several people at once.
 router.post("/leads/:id/assign", async (req, res, next) => {
   try {
-    const own = await assignment({ owner_user_id: req.body.owner_user_id });
-    const raw = req.body.owner_user_id;
-    const wanted = raw !== undefined && raw !== null && raw !== "";
-    if (wanted && !own.id) {
-      return fail(res, 400, "That user no longer exists. Reload the page and try again.");
+    const exists = await db.query("SELECT name FROM leads WHERE id=$1", [req.params.id]);
+    if (!exists.rows.length) return fail(res, 404, "Lead not found.");
+
+    const asked = A.idsIn(req.body);
+    const held = await A.setFor(req.params.id, asked, { by: req.user.id });
+    // Somebody who has been removed as a user, or switched off, since the page
+    // was loaded. Nothing is half-saved: the rest were assigned.
+    if (held.unknown.length) {
+      return fail(res, 400,
+        "One of those accounts is no longer active. Reload the page and try again.");
     }
-    const r = await db.query(
-      `UPDATE leads SET owner=$1, owner_user_id=$2, updated_at=now()
-       WHERE id=$3 RETURNING name`,
-      [own.owner, own.id, req.params.id]);
-    if (!r.rows.length) return fail(res, 404, "Lead not found.");
 
-    await db.query(
-      "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
-      [req.params.id,
-        own.id ? `Assigned to ${own.owner}.` : "Assignment removed.",
-        req.user.id, req.user.name]);
+    const note = A.noteFor(held);
+    if (note) {
+      await db.query(
+        "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
+        [req.params.id, note, req.user.id, req.user.name]);
+    }
 
-    ok(res, { owner: own.owner, owner_user_id: own.id }, {
-      message: own.id
-        ? `${r.rows[0].name} assigned to ${own.owner}.`
-        : `${r.rows[0].name} is no longer assigned to anybody.`,
+    const name = exists.rows[0].name;
+    ok(res, {
+      owner: held.owner, owner_user_id: held.primary,
+      assignees: held.people, assignee_ids: held.people.map((u) => u.id),
+    }, {
+      message: held.people.length
+        ? `${name} assigned to ${held.owner}.`
+        : `${name} is no longer assigned to anybody.`,
     });
   } catch (e) { next(e); }
 });

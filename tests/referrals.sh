@@ -24,6 +24,8 @@ JAR=$(mktemp); MARK="ZZREF$$"
 # A mobile nobody real has, so the dedupe tests cannot collide with live rows.
 NUM1="+91 90000 1$(printf '%04d' $((RANDOM % 10000)))"
 TAIL1=$(printf '%s' "$NUM1" | tr -cd '0-9' | tail -c 10)
+NUM2="+91 90000 3$(printf '%04d' $((RANDOM % 10000)))"
+TAIL2=$(printf '%s' "$NUM2" | tr -cd '0-9' | tail -c 10)
 
 pass=0; fails=()
 ok()  { pass=$((pass+1)); printf "  PASS  %s\n" "$1"; }
@@ -111,6 +113,24 @@ code=$(call POST leads "$(printf '{"name":"%s fourth","source":"referral","refer
 [ "$code" = "200" ] && ok "and again, differently spaced and cased" || bad "and again" "HTTP $code $(body)"
 n=$(q "select count(*) from referrers where lower(btrim(name)) = lower('$MARK Nameonly')")
 [ "$n" = "1" ] && ok "one referrer, not two" || bad "one referrer, not two" "got $n"
+
+say "a name with no mobile still means the person already on file"
+# Picked off the list with the mobile left blank, which is what the app sends
+# when a rep taps a name and types nothing else. It must not make a second
+# "Mani" with nothing to tell the two apart.
+code=$(call POST leads "$(printf '{"name":"%s withnum","source":"referral","referrer_name":"%s Mani","referrer_phone":"%s"}' "$MARK" "$MARK" "$NUM2")")
+[ "$code" = "200" ] && ok "a referral with a mobile saved" || bad "a referral with a mobile saved" "HTTP $code $(body)"
+LEADM1=$(field 'd["data"]["id"]')
+code=$(call POST leads "$(printf '{"name":"%s nonum","source":"referral","referrer_name":"  %s mani  "}' "$MARK" "$MARK")")
+[ "$code" = "200" ] && ok "and the same name again with none" || bad "the same name with no mobile saved" "HTTP $code $(body)"
+LEADM2=$(field 'd["data"]["id"]')
+n=$(q "select count(*) from referrers where lower(btrim(name)) = lower('$MARK Mani')")
+[ "$n" = "1" ] && ok "no second row for the same name" || bad "no second row for the same name" "got $n"
+a=$(q "select referrer_id from leads where id = $LEADM1")
+b=$(q "select referrer_id from leads where id = $LEADM2")
+[ "$a" = "$b" ] && ok "both leads point at the Mani who has a mobile" || bad "both point at the known Mani" "$a vs $b"
+got=$(q "select coalesce(phone,'') from referrers where id = $b")
+[ "${got//[^0-9]/}" = "${NUM2//[^0-9]/}" ] && ok "whose mobile is still on file" || bad "the mobile is still on file" "got '$got'"
 
 # ---------------------------------------------------------------------------
 say "a fee that cannot be stored honestly is refused"

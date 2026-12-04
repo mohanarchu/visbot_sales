@@ -147,3 +147,50 @@ export function referrerPicker(nameInput, phoneInput, referrers) {
   return h("datalist", { id },
     referrers.map((r) => h("option", { value: r.name, label: r.phone || "" })));
 }
+
+// Who holds a lead. A lead can be worked by several people at once, so this is
+// a list of checkboxes rather than a dropdown.
+//
+// Returns the element to drop into a form, plus `ids()` for the submit handler:
+// several checkboxes share one name, and FormData keeps only the last of those,
+// so the chosen ids are read from here instead.
+export function assigneePicker(team, chosen, { onChange } = {}) {
+  const picked = new Set((chosen || []).map(Number));
+  const boxes = (team || []).map((u) => {
+    const box = h("input", { type: "checkbox", name: "owner_user_ids", value: u.id });
+    box.checked = picked.has(Number(u.id));
+    const label = h("label.pick-item", box,
+      h("span", { text: u.name }),
+      h("span.pick-sub", { text: u.role_label || u.role || "" }));
+    return { u, box, label };
+  });
+
+  const ids = () => boxes.filter((b) => b.box.checked).map((b) => Number(b.u.id));
+  const names = () => boxes.filter((b) => b.box.checked).map((b) => b.u.name);
+
+  const countLine = h("span.count");
+  const paint = () => {
+    const n = ids().length;
+    countLine.textContent = n === 0
+      ? "Nobody yet"
+      : n === 1 ? names()[0] : `${n} people · ` + names().join(", ");
+    if (onChange) onChange(ids());
+  };
+  boxes.forEach((b) => b.box.addEventListener("change", paint));
+  paint();
+
+  const clearBtn = h("button.btn.btn--ghost.btn--sm", { type: "button" }, "Clear");
+  clearBtn.addEventListener("click", () => {
+    boxes.forEach((b) => { b.box.checked = false; });
+    paint();
+  });
+
+  const el = boxes.length
+    ? h("div.stack",
+        h("div.toolbar.toolbar--tight", countLine, h("span.spacer"), clearBtn),
+        h("div.pick-grid", boxes.map((b) => b.label)))
+    : h("p.muted", { style: { margin: 0, fontSize: ".86rem" },
+        text: "There is nobody to assign leads to yet." });
+
+  return { el, ids, names, count: () => ids().length, any: boxes.length > 0 };
+}

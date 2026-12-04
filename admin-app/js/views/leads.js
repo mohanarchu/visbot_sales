@@ -7,7 +7,7 @@ import {
 import { ago, fmtDate, fmtDateTime, dateInput, daysUntil, dueLabel, initials, waNumber, fmtFee } from "../fmt.js";
 import { STATUSES, statusMeta, sourceLabel, priorityMeta, statusOptions, sourceOptions, priorityOptions } from "../vocab.js";
 import { FEE_KINDS } from "./referrers.js";
-import { referrerPicker } from "../widgets.js";
+import { referrerPicker, assigneePicker } from "../widgets.js";
 
 const qs = (o) => {
   const sp = new URLSearchParams();
@@ -22,11 +22,14 @@ export const leadsList = {
   nav: "leads",
   skeleton: () => frag(h("div.skel.skel-line", { style: { width: "40%", height: "36px" } }), skelTable(8)),
   load: async (ctx) => {
-    const [leads, states] = await Promise.all([
+    const [leads, states, team] = await Promise.all([
       api.get("/leads", ctx.query),
       api.get("/states"),
+      // For the "whose leads" filter. A failure here must not stop the list
+      // loading, so it falls back to no filter.
+      api.get("/users/assignable").catch(() => ({ data: [] })),
     ]);
-    return Object.assign(leads, { states: states.data });
+    return Object.assign(leads, { states: states.data, team: team.data });
   },
   subtitleFrom: (res) => `${res.meta.total} ${res.meta.total === 1 ? "lead" : "leads"} matching the current filter`,
 
@@ -36,14 +39,14 @@ export const leadsList = {
 
     const tabs = h("nav.tabs",
       h("a.tab" + (!q.status && !q.due && !q.open ? ".active" : ""),
-        { href: qs({ q: q.q, source: q.source, priority: q.priority, state: q.state, period: q.period, from: q.from, to: q.to, per_page: q.per_page }) },
+        { href: qs({ q: q.q, source: q.source, priority: q.priority, state: q.state, owner: q.owner, period: q.period, from: q.from, to: q.to, per_page: q.per_page }) },
         "All ", h("span.tab-n", { text: String(allCount) })),
       STATUSES.map((s) =>
         h("a.tab" + (q.status === s.key ? ".active" : ""),
-          { href: qs({ status: s.key, q: q.q, source: q.source, priority: q.priority, state: q.state, period: q.period, from: q.from, to: q.to, per_page: q.per_page }) },
+          { href: qs({ status: s.key, q: q.q, source: q.source, priority: q.priority, state: q.state, owner: q.owner, period: q.period, from: q.from, to: q.to, per_page: q.per_page }) },
           s.label + " ", h("span.tab-n", { text: String(counts[s.key] || 0) }))),
       h("a.tab" + (q.due ? ".active" : ""),
-        { href: qs({ due: "1", q: q.q, source: q.source, priority: q.priority, state: q.state, period: q.period, from: q.from, to: q.to, per_page: q.per_page }) },
+        { href: qs({ due: "1", q: q.q, source: q.source, priority: q.priority, state: q.state, owner: q.owner, period: q.period, from: q.from, to: q.to, per_page: q.per_page }) },
         icon("clock"), "Follow-ups due"));
 
     const searchInput = h("input", {
@@ -58,6 +61,14 @@ export const leadsList = {
 
     // By state, from the states master: every spelling of a state on a lead
     // resolves to one row, so this catches "Tamilnadu" and "TN" together.
+    // Whose leads. "Nobody" is the one the office reaches for most: those are
+    // the leads waiting to be handed out.
+    const ownerSel = select("owner", [
+      { value: "", label: "Anyone's leads" },
+      ...(res.team || []).map((u) => ({ value: u.id, label: u.name + "'s leads" })),
+      { value: "none", label: "\u2014 nobody yet \u2014" },
+    ], q.owner || "");
+
     const stateSel = select("state", [
       { value: "", label: "All states" },
       ...(res.states || []).map((s) => ({
@@ -94,7 +105,7 @@ export const leadsList = {
       ctx.navigate(qs({
         status: q.status, due: q.due, open: q.open, per_page: q.per_page,
         q: searchInput.value.trim(), source: sourceSel.value, priority: prioSel.value,
-        state: stateSel.value,
+        state: stateSel.value, owner: ownerSel.value,
         // The two are exclusive: a preset and a pair of dates would contradict
         // each other, and the server would quietly let the dates win.
         period: useCustom ? "" : periodSel.value,
@@ -119,12 +130,13 @@ export const leadsList = {
     sourceSel.addEventListener("change", apply);
     prioSel.addEventListener("change", apply);
     stateSel.addEventListener("change", apply);
+    ownerSel.addEventListener("change", apply);
 
     const toolbar = h("form.toolbar", { onsubmit: (e) => { e.preventDefault(); apply(); } },
       h("div.search", icon("search"), searchInput),
-      sourceSel, stateSel, prioSel, periodSel, dateRange,
+      sourceSel, stateSel, ownerSel, prioSel, periodSel, dateRange,
       h("button.btn.btn--ghost", { type: "submit" }, "Search"),
-      (q.q || q.source || q.priority || q.state || q.period || q.from || q.to)
+      (q.q || q.source || q.priority || q.state || q.owner || q.period || q.from || q.to)
         ? h("a.btn.btn--ghost", { href: qs({ status: q.status, due: q.due, open: q.open }) }, "Clear")
         : null,
       h("span.spacer"),
@@ -150,9 +162,13 @@ export const leadsList = {
           : sourceLabel(l.source)),
         h("td", chip(sm.label, sm.chip || "plain")),
         // Who is on it, so the office can see at a glance what is unassigned.
-        h("td.sub.nowrap", l.owner
-          ? h("span", { text: l.owner })
-          : h("span.muted", { text: "Nobody" })),
+        // A lead can be with several people, so each gets their own chip.
+        h("td.sub", (l.assignees && l.assignees.length)
+          ? h("span.who", l.assignees.map((u) => chip(u.name, "plain")))
+          : (l.owner
+              // A name typed in before the user list existed.
+              ? h("span", { text: l.owner })
+              : h("span.muted", { text: "Nobody" }))),
         h("td.nowrap", l.next_followup
           ? chip(dueLabel(l.next_followup), d < 0 ? "warn" : "muted")
           : h("span.sub", { text: "—" })),
@@ -325,7 +341,9 @@ export const leadDetail = {
         ? kv("Lead form", h("dd", { text: l.meta_form_name || l.meta_form_id })) : null,
       l.meta_leadgen_id
         ? kv("Meta lead id", h("dd", { style: { fontSize: ".8rem" }, text: l.meta_leadgen_id })) : null,
-      kv("Assigned to", h("dd", { text: l.owner || "Nobody yet" })),
+      kv("Assigned to", h("dd", (l.assignees || []).length
+        ? h("span.who", l.assignees.map((u) => chip(u.name, "plain")))
+        : (l.owner ? h("span", { text: l.owner }) : h("span.muted", { text: "Nobody yet" })))),
       kv("Next follow-up", h("dd", l.next_followup
         ? frag(fmtDate(l.next_followup), " ", chip(dueLabel(l.next_followup), d < 0 ? "warn" : "muted"))
         : h("span.muted", { text: "Not set" }))),
@@ -336,26 +354,25 @@ export const leadDetail = {
     // This is its own call, so the office can reassign without opening the
     // edit form. Whoever it goes to sees it in the sales app at once.
     const team = res.team || [];
-    const assignSel = select("owner_user_id", [
-      { value: "", label: "— nobody —" },
-      ...team.map((u) => ({ value: u.id, label: u.name + " · " + u.role_label })),
-    ], l.owner_user_id ? String(l.owner_user_id) : "");
-    const assignBtn = h("button.btn", { type: "button" }, icon("check"), "Assign");
+    const picker = assigneePicker(team, l.assignee_ids || []);
+    const assignBtn = h("button.btn", { type: "button" }, icon("check"), "Save who is on it");
     assignBtn.addEventListener("click", () => withBusy(assignBtn, async () => {
       try {
-        const r = await api.post(`/leads/${l.id}/assign`, { owner_user_id: assignSel.value });
+        const r = await api.post(`/leads/${l.id}/assign`, { owner_user_ids: picker.ids() });
         toast(r.message || "Assigned.");
         ctx.reload();
       } catch (e) { toast(e.message, "err"); }
     }));
 
+    const held = (l.assignees || []).length;
     const assignBody = team.length
       ? stack(
           h("p.muted", { style: { margin: 0, fontSize: ".86rem" },
-            text: l.owner
-              ? `Handled by ${l.owner}. Pick somebody else to hand it over — they see it in the sales app straight away.`
-              : "Nobody is handling this lead yet. Give it to someone and it appears in their sales app." }),
-          field({ label: "Assign to", input: assignSel }),
+            text: held
+              ? `With ${l.owner}. Tick anybody else who is working on it, or untick to take them off — `
+                + "the sales app follows straight away."
+              : "Nobody is handling this lead yet. Tick whoever should have it and it appears in their sales app." }),
+          picker.el,
           h("div", assignBtn))
       : stack(
           h("p.muted", { style: { margin: 0, fontSize: ".86rem" },
@@ -464,6 +481,9 @@ export const leadForm = {
     // built here and shown or hidden as that answer changes. Nothing is asked
     // of somebody entering a phone enquiry.
     const sourceSel = select("source", sourceOptions(), l ? l.source : "phone");
+    // Who is on the lead. Several checkboxes share one name and FormData keeps
+    // only the last of those, so the ids are read from the picker on submit.
+    const whoPicker = assigneePicker(team, (l && l.assignee_ids) || []);
     const refName = input("referrer_name", l && l.referrer_name,
       { placeholder: "e.g. Ramesh Kumar", autocomplete: "off" });
     const refPhone = input("referrer_phone", l && l.referrer_phone,
@@ -521,6 +541,7 @@ export const leadForm = {
         e.preventDefault();
         await withBusy(save, async () => {
           const body = formData(form);
+          body.owner_user_ids = whoPicker.ids();
           try {
             const r = l ? await api.put("/leads/" + l.id, body) : await api.post("/leads", body);
             toast(r.message || "Saved.");
@@ -564,28 +585,25 @@ export const leadForm = {
             field({ label: "Source", input: sourceSel }),
             field({ label: "Status", input: select("status", statusOptions(), l ? l.status : "new") }),
             field({ label: "Priority", input: select("priority", priorityOptions(), l ? l.priority : "medium") })),
-          grid2(
-            // Assigning to a user is what the sales app reads: a rep sees the
-            // leads given to them and nothing else. The older free-text owner
-            // is still accepted for anyone not in the user list.
-            field({
-              label: "Assigned to",
-              hint: team.length ? "they see it in the sales app" : "no users to assign to yet",
-              input: frag(
-                select("owner_user_id", [
-                  { value: "", label: l && l.owner && !l.owner_user_id
-                    ? `— keep ${l.owner} (not a panel user) —` : "— nobody yet —" },
-                  ...team.map((u) => ({ value: u.id, label: u.name + " · " + u.role_label })),
-                ], l && l.owner_user_id ? String(l.owner_user_id) : ""),
-                // Carries a name typed in before the user list existed, so
-                // choosing nobody does not quietly erase it.
-                h("input", { type: "hidden", name: "owner",
-                  value: l && !l.owner_user_id && l.owner ? l.owner : "" })),
-            }),
-            field({ label: "Next follow-up", hint: "optional",
-              input: input("next_followup", l ? dateInput(l.next_followup) : "", { type: "date" }) }))),
+          // Who the lead goes to is its own section below: a sales team does
+          // not fit on a form row.
+          field({ label: "Next follow-up", hint: "optional, and what the bell in the header counts",
+            input: input("next_followup", l ? dateInput(l.next_followup) : "", { type: "date" }) })),
       }),
       referralSection,
+      formSection({
+        title: "Who is handling it?",
+        text: team.length
+          ? "Tick everyone working this lead. They each see it in the sales app, and a lead "
+            + "nobody is given is picked up by whoever covers that state."
+          : "Add your sales team under Panel users, and you can hand leads to them here.",
+        body: stack(
+          whoPicker.el,
+          // Carries a name typed in before the user list existed, so choosing
+          // nobody does not quietly erase it.
+          h("input", { type: "hidden", name: "owner",
+            value: l && !(l.assignees || []).length && l.owner ? l.owner : "" })),
+      }),
       formFoot(save, h("a.btn.btn--ghost", { href: l ? "/leads/" + l.id : "/leads" }, "Cancel")));
 
     sync();

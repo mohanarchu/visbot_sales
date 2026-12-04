@@ -72,12 +72,19 @@ function parse(body) {
 // The referrer row for this name and mobile, creating it the first time.
 async function resolve({ name, phone }) {
   const key = phoneKey(phone);
+  // With a mobile, that number is the person. Without one, the name is all
+  // there is to go on, so it is matched even against a referrer who does have a
+  // number on file: a rep who picks "Suresh" off the list and leaves the mobile
+  // blank means the Suresh already on file, not a second row with the same name
+  // and nothing to tell them apart. Where several match, the one with a number
+  // wins, then the oldest.
   const existing = async () => (await db.query(
     `SELECT id FROM referrers
       WHERE CASE WHEN $1 <> ''
              THEN right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 10) = $1
-             ELSE lower(btrim(name)) = lower(btrim($2)) AND coalesce(phone, '') = ''
+             ELSE lower(btrim(name)) = lower(btrim($2))
             END
+      ORDER BY (coalesce(phone, '') <> '') DESC, id
       LIMIT 1`, [key, name])).rows[0];
 
   const found = await existing();

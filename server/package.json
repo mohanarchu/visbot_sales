@@ -10,7 +10,7 @@
     "start:backend": "node bin/backend.js",
     "start:admin": "node bin/admin.js",
     "seed": "node seed.js",
-    "migrate": "psql -d $PGDATABASE -f schema.sql -f schema-leads.sql -f schema-meta.sql -f schema-service.sql -f schema-users.sql -f schema-states.sql"
+    "migrate": "psql -d $PGDATABASE -f schema.sql -f schema-leads.sql -f schema-meta.sql -f schema-service.sql -f schema-users.sql -f schema-states.sql -f schema-referrals.sql -f schema-assignees.sql"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

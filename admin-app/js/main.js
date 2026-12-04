@@ -20,6 +20,7 @@ import { serviceReviewsList, serviceReviewForm } from "./views/service-reviews.j
 import { usersList, userForm, accountView } from "./views/users.js";
 import { SERVICE_LOGS } from "./features.js";
 import { setUser, currentUser, can } from "./session.js";
+import { followupBell, startPolling } from "./followups.js";
 
 const root = document.getElementById("root");
 
@@ -149,8 +150,14 @@ function renderShell() {
   burger.addEventListener("click", () => document.body.classList.toggle("nav-open"));
   scrim.addEventListener("click", () => document.body.classList.remove("nav-open"));
 
+  // What is waiting for a call. Sits in the header rather than on a page, so
+  // it is seen while doing something else — which is the whole point of it.
+  const bell = followupBell({ load: () => api.get("/followups") });
+  startPolling(bell);
+
   const topbar = h("header.topbar", burger, backSlot, h("div", titleEl, subEl),
     h("div.right",
+      bell.el,
       me ? h("a.btn.btn--ghost.btn--sm", { href: "/account", title: "Your account · " + me.role_label },
         icon("users"), me.name) : null,
       h("a.btn.btn--ghost.btn--sm", { href: "https://visbot.in/", target: "_blank", rel: "noopener" },
@@ -178,6 +185,10 @@ function renderShell() {
       if (back) backSlot.append(h("a.back", { href: back }, icon("back"), "Back"));
     }
     document.body.classList.remove("nav-open");
+    // Moving around the panel is as good a moment as any to re-count: a
+    // follow-up just set on a lead shows in the bell by the time the next page
+    // has painted. Throttled, because a route paints its title more than once.
+    bell.nudge();
   };
 
   return { view, onChange };
