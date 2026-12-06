@@ -954,3 +954,48 @@ form.service button { justify-self: start; margin-top: .3rem; }
   padding: .45rem .8rem;
 }
 .form-done-wa:hover { background: rgba(0, 0, 0, .05); }
+
+/* ---------- Long-form legal text (privacy policy) ----------
+   The site has no prose style, because every other page is panels and cards.
+   A policy has to be read start to finish, so it gets a narrow column and
+   generous spacing — the same max-width idea as .faq. */
+.legal { max-width: 74ch; }
+.legal .legal-date {
+  font-size: .85rem;
+  color: var(--muted);
+  margin: 0 0 1.6rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.legal h2 {
+  font-size: clamp(1.15rem, 2.2vw, 1.4rem);
+  margin: 2.6rem 0 .7rem;
+  scroll-margin-top: 90px;
+}
+.legal h2:first-of-type { margin-top: 2rem; }
+.legal h3 {
+  font-size: 1rem;
+  margin: 1.6rem 0 .4rem;
+}
+.legal p { margin: 0 0 1rem; line-height: 1.75; }
+.legal ul { margin: 0 0 1.2rem; padding-left: 1.2rem; }
+.legal ul li { margin-bottom: .5rem; line-height: 1.7; }
+.legal a { text-decoration: underline; text-underline-offset: 2px; }
+
+/* Name-and-value rows for the company's own details. */
+.legal ul.legal-kv { list-style: none; padding-left: 0; margin-bottom: 1.6rem; }
+.legal ul.legal-kv li {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: .4rem 1rem;
+  padding: .55rem 0;
+  border-top: 1px solid var(--line, #e3e6ea);
+  margin-bottom: 0;
+}
+.legal ul.legal-kv li span:first-child {
+  color: var(--muted);
+  font-size: .88rem;
+}
+@media (max-width: 620px) {
+  .legal ul.legal-kv li { grid-template-columns: 1fr; gap: .15rem; }
+}

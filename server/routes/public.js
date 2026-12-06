@@ -22,6 +22,15 @@ function enquireLink(name) {
   return "/contact.html?interest=" + encodeURIComponent(plain(name)) + "#enquiry";
 }
 
+// The privacy policy. Rendered rather than static so it carries the same header
+// and footer as every other page, and so the date it was last changed is in one
+// place. Meta requires a reachable policy URL on every lead form.
+const POLICY_UPDATED = "4 December 2026";
+
+router.get("/privacy.html", (req, res) => {
+  res.render("privacy", { WA, updated: POLICY_UPDATED });
+});
+
 router.get("/products.html", async (req, res, next) => {
   try {
     const cats = (await db.query("SELECT * FROM categories ORDER BY sort_order, id")).rows;
