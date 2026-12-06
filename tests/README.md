@@ -17,6 +17,7 @@ bash tests/date-filter.sh       # the lead date filter, including what "today" m
 bash tests/referrals.sh         # referral leads: who referred them, and what the fee is
 bash tests/app-referrals.sh     # the same, added and edited from the sales app
 bash tests/assignees.sh         # a lead shared between sales people, and what is due to be chased
+bash tests/autoassign.sh        # a new lead going to the sales person who covers its state
 bash tests/whatsapp-webhook.sh  # WhatsApp messages becoming leads, without duplicates
 ```
 

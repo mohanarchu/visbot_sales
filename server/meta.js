@@ -181,12 +181,20 @@ function mapFieldData(fieldData) {
     || [first, last].filter(Boolean).join(" ").trim()
     || null;
 
+  // The state decides which sales person sees the lead, so it has to survive
+  // however the question was worded. Meta names a prefill question "state", but
+  // a custom multiple-choice one takes its name from the question text —
+  // "Select your state ?" arrives as select_your_state. Look for the word
+  // itself, not just the prefill names.
+  const stateKey = ["state", "province", "region"].find((k) => get[k])
+    || Object.keys(get).find((k) => /(^|_)(state|province|region)(_|$)/.test(k));
+
   const mapped = {
     name: name,
     email: pick("email", "email_address", "work_email"),
     phone: pick("phone_number", "phone", "mobile", "mobile_number", "whatsapp_number", "work_phone"),
     city: pick("city", "town"),
-    state: pick("state", "province", "region"),
+    state: stateKey ? get[stateKey] : null,
     company: pick("company_name", "company", "business_name", "organisation", "organization"),
   };
 
@@ -203,7 +211,7 @@ function mapFieldData(fieldData) {
     "phone_number", "phone", "mobile", "mobile_number", "whatsapp_number", "work_phone",
     "city", "town", "state", "province", "region",
     "company_name", "company", "business_name", "organisation", "organization",
-    interestKey,
+    stateKey, interestKey,
   ].filter(Boolean));
 
   const lines = [];

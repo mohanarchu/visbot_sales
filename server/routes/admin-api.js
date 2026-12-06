@@ -685,12 +685,30 @@ router.post("/leads", async (req, res, next) => {
          source, status, priority, next_followup,
          referrer_id, referral_kind, referral_value)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`, vals);
-    const held = await A.setFor(r.rows[0].id, A.idsIn(req.body),
-      { by: req.user.id, freeText: trim(req.body.owner) });
+    // A lead whose state is recognised has already been handed to that state's
+    // sales person by the database. Only overrule that when the form actually
+    // said something about who holds it: an empty picker means "no opinion",
+    // not "nobody". When it did not, read back what the trigger decided so the
+    // reply can still name the person.
+    // "Said something" means a person was picked or a name was typed. The
+    // picker always posts owner_user_ids, empty included, so its emptiness
+    // cannot be read as a decision — on a new lead it means no opinion.
+    // Clearing the picker on an existing lead still unassigns, through PUT.
+    const pickedIds = A.idsIn(req.body);
+    const typedOwner = trim(req.body.owner);
+    const chose = pickedIds.length > 0 || !!typedOwner;
+    const held = chose
+      ? await A.setFor(r.rows[0].id, pickedIds,
+          { by: req.user.id, freeText: typedOwner })
+      : { people: await A.forLead(r.rows[0].id), owner: null };
+    if (!chose) held.owner = held.people.length ? A.namesOf(held.people) : null;
+
     await db.query(
       "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'created',$3,$4)",
       [r.rows[0].id, "Lead added manually in the admin panel.", req.user.id, req.user.name]);
-    if (held.people.length) {
+    // Only when a person chose: the trigger writes its own note explaining that
+    // it went by the state, and two notes saying the same thing help nobody.
+    if (chose && held.people.length) {
       await db.query(
         "INSERT INTO lead_notes (lead_id, note, kind, user_id, author) VALUES ($1,$2,'assign',$3,$4)",
         [r.rows[0].id, "Assigned to " + held.owner + ".", req.user.id, req.user.name]);

@@ -20,53 +20,69 @@ CREATE TABLE IF NOT EXISTS states (
 
 -- ---------------------------------------------------------------- matching
 -- "Tamil Nadu", "tamil nadu", "TAMILNADU" and "Tamil-Nadu" are one key.
+-- [:alnum:] rather than a-zA-Z0-9 so that a name written in an Indian script
+-- keeps its letters instead of collapsing to the empty string.
 CREATE OR REPLACE FUNCTION state_key(txt TEXT) RETURNS TEXT AS $$
-  SELECT lower(regexp_replace(coalesce(txt, ''), '[^a-zA-Z0-9]', '', 'g'));
+  SELECT lower(regexp_replace(coalesce(txt, ''), '[^[:alnum:]]', '', 'g'));
 $$ LANGUAGE sql IMMUTABLE;
 
 -- The row a piece of free text means, or NULL when it means nothing we know.
+--
+-- An exact match always wins. Failing that the answer is searched for a name we
+-- recognise, because people write "Karnataka India" or a district followed by
+-- the state. Only terms of four characters or more are searched for, so the
+-- two-letter codes and "Goa" cannot turn an unrelated word into a match, and
+-- the longest match wins when several fit.
 CREATE OR REPLACE FUNCTION state_id_for(txt TEXT) RETURNS INT AS $$
-  SELECT s.id FROM states s
-   WHERE state_key(txt) <> ''
-     AND (state_key(s.name) = state_key(txt)
-          OR state_key(s.code) = state_key(txt)
-          OR EXISTS (SELECT 1 FROM unnest(s.aliases) a WHERE state_key(a) = state_key(txt)))
-   ORDER BY s.sort_order, s.id
-   LIMIT 1;
+  WITH k AS (SELECT state_key(txt) AS key),
+  term AS (
+    SELECT s.id, s.sort_order, state_key(t.raw) AS t
+      FROM states s
+      CROSS JOIN LATERAL unnest(ARRAY[s.name, s.code] || s.aliases) AS t(raw)
+  ),
+  hit AS (
+    SELECT term.id, term.sort_order, length(term.t) AS len,
+           (term.t = k.key) AS exact
+      FROM term, k
+     WHERE k.key <> '' AND term.t <> ''
+       AND (term.t = k.key
+            OR (length(term.t) >= 4 AND position(term.t IN k.key) > 0))
+  )
+  SELECT id FROM hit ORDER BY exact DESC, len DESC, sort_order LIMIT 1;
 $$ LANGUAGE sql STABLE;
 
 -- ---------------------------------------------------------------- the list
 -- All 28 states and 8 union territories. Re-running refreshes the names and
 -- the spellings without disturbing anything already pointed at a row.
 INSERT INTO states (name, code, kind, aliases, sort_order) VALUES
-  ('Andhra Pradesh',              'AP', 'state', ARRAY['andhrapradesh','andhra'],            1),
+  ('Andhra Pradesh',              'AP', 'state', ARRAY['andhrapradesh','andhra','vijayawada','visakhapatnam'], 1),
   ('Arunachal Pradesh',           'AR', 'state', ARRAY['arunachal'],                         2),
   ('Assam',                       'AS', 'state', ARRAY[]::text[],                            3),
-  ('Bihar',                       'BR', 'state', ARRAY[]::text[],                            4),
+  ('Bihar',                       'BR', 'state', ARRAY['bihaar','motihari',E'\u092c\u093f\u0939\u093e\u0930'], 4),
   ('Chhattisgarh',                'CG', 'state', ARRAY['chattisgarh','chhatisgarh','CT'],    5),
   ('Goa',                         'GA', 'state', ARRAY[]::text[],                            6),
   ('Gujarat',                     'GJ', 'state', ARRAY['gujrat'],                            7),
   ('Haryana',                     'HR', 'state', ARRAY['hariyana'],                          8),
   ('Himachal Pradesh',            'HP', 'state', ARRAY['himachal'],                           9),
   ('Jharkhand',                   'JH', 'state', ARRAY['jharkand'],                          10),
-  ('Karnataka',                   'KA', 'state', ARRAY['karnatak','karnataka state'],        11),
-  ('Kerala',                      'KL', 'state', ARRAY['kerela','keral'],                    12),
+  ('Karnataka',                   'KA', 'state', ARRAY['karnatak','karnataka state','karanata','karnatka','gulbarga','kalaburagi','bengaluru','bangalore'], 11),
+  ('Kerala',                      'KL', 'state', ARRAY['kerela','keral','karala','kerla'],   12),
   ('Madhya Pradesh',              'MP', 'state', ARRAY['madhyapradesh'],                     13),
-  ('Maharashtra',                 'MH', 'state', ARRAY['maharastra','maharashtra state'],    14),
+  ('Maharashtra',                 'MH', 'state', ARRAY['maharastra','maharashtra state','maharashta',E'\u092e\u0939\u093e\u0930\u093e\u0937\u094d\u091f\u094d\u0930'], 14),
   ('Manipur',                     'MN', 'state', ARRAY[]::text[],                            15),
   ('Meghalaya',                   'ML', 'state', ARRAY['meghalya'],                          16),
   ('Mizoram',                     'MZ', 'state', ARRAY[]::text[],                            17),
   ('Nagaland',                    'NL', 'state', ARRAY[]::text[],                            18),
-  ('Odisha',                      'OD', 'state', ARRAY['orissa','OR'],                       19),
+  ('Odisha',                      'OD', 'state', ARRAY['orissa','OR','odisa','odissa','orisa'], 19),
   ('Punjab',                      'PB', 'state', ARRAY['panjab'],                            20),
-  ('Rajasthan',                   'RJ', 'state', ARRAY['rajastan'],                          21),
+  ('Rajasthan',                   'RJ', 'state', ARRAY['rajastan','rajsthan','rajathan','rajsthaan'], 21),
   ('Sikkim',                      'SK', 'state', ARRAY[]::text[],                            22),
   ('Tamil Nadu',                  'TN', 'state', ARRAY['tamilnadu','tamilnad','tamil naadu'], 23),
   ('Telangana',                   'TS', 'state', ARRAY['telengana','telangana state','TG'],  24),
   ('Tripura',                     'TR', 'state', ARRAY[]::text[],                            25),
   ('Uttar Pradesh',               'UP', 'state', ARRAY['uttarpradesh'],                      26),
   ('Uttarakhand',                 'UK', 'state', ARRAY['uttaranchal','uttarakand','UT'],     27),
-  ('West Bengal',                 'WB', 'state', ARRAY['westbengal','bengal'],               28),
+  ('West Bengal',                 'WB', 'state', ARRAY['westbengal','bengal','westbangla','wostbingl','westbangal','kolkata'], 28),
   ('Andaman and Nicobar Islands', 'AN', 'union territory', ARRAY['andaman','andaman nicobar'], 29),
   ('Chandigarh',                  'CH', 'union territory', ARRAY[]::text[],                  30),
   ('Dadra and Nagar Haveli and Daman and Diu', 'DH', 'union territory',

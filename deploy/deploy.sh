@@ -93,9 +93,11 @@ DB_URL=$(envval .env DATABASE_URL)
 # notes and reviews at a user, and schema-states.sql points users and leads at a
 # state, so both come after the tables they reach into.
 # schema-referrals.sql adds a column to leads that points at the referrers table
-# it creates, and schema-assignees.sql comes last of all: it reads the
-# single-owner column schema-users.sql adds, to seed the table it creates.
-for f in schema.sql schema-leads.sql schema-meta.sql schema-service.sql schema-users.sql schema-states.sql schema-referrals.sql schema-assignees.sql; do
+# it creates, and schema-assignees.sql reads the single-owner column
+# schema-users.sql adds, to seed the table it creates. schema-autoassign.sql is
+# last of all: it writes to that table and reads the state column, so both have
+# to exist first.
+for f in schema.sql schema-leads.sql schema-meta.sql schema-service.sql schema-users.sql schema-states.sql schema-referrals.sql schema-assignees.sql schema-autoassign.sql; do
   psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$f"
   echo "applied $f"
 done

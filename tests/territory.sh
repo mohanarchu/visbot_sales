@@ -17,6 +17,20 @@ BACK=http://127.0.0.1:9001
 JAR=$(mktemp)
 PW='states-test-4k9'
 
+# Leads are now handed to the sales person covering their state the moment they
+# are created, so any sales account that already exists on this machine would
+# take the leads below before the people this file creates even exist. Park
+# them for the run and give them back afterwards, however the run ends.
+DB=$(envval .env DATABASE_URL)
+PARKED=$(psql "$DB" -At -c \
+  "UPDATE users SET active = false WHERE role = 'sales' AND active RETURNING id" 2>/dev/null | tr '\n' ',')
+unpark() {
+  [ -n "${PARKED%,}" ] || return 0
+  psql "$DB" -q -c \
+    "UPDATE users SET active = true WHERE id = ANY(ARRAY[${PARKED%,}]::int[])" >/dev/null 2>&1
+}
+trap 'unpark; rm -f "$JAR"' EXIT
+
 fails=0
 check() {
   if [ "$2" = "1" ]; then printf '  PASS  %s\n' "$1"
@@ -138,16 +152,27 @@ site=$(curl -s -X POST -H 'Content-Type: application/json' \
   "$BACK/api/enquiry")
 check "the website accepted it" "$(has "$site" '"ok":true')" "$site"
 SITE=$(echo "$site" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -1)
-check "and it is in the Tamil Nadu rep's app, unassigned" "$(has "$(appg "$RT" /leads)" 'Website Enquiry TN')" ""
+rsite=$(appg "$RT" /leads)
+check "and it is in the Tamil Nadu rep's app" "$(has "$rsite" 'Website Enquiry TN')" ""
+# It arrived after Ravi was given Tamil Nadu, so it is his, not merely visible
+# to him: the database hands a new lead to the sales person covering its state.
+check "handed to him, not just visible to him" "$(has "$rsite" '"owner":"Ravi South"')" "$rsite"
 
 echo "== 8. moving a rep's territory moves their list"
 awebp "/users/$RAVI" "{\"name\":\"Ravi South\",\"phone\":\"9000000301\",\"role\":\"sales\",\"active\":true,\"state_ids\":[$KL]}" PUT > /dev/null
 rlist3=$(appg "$RT" /leads)
-check "dropping Tamil Nadu drops its leads" "$(hasnt "$rlist3" 'Website Enquiry TN')" ""
+# These three were typed in before Ravi existed, so nobody holds them and they
+# reach him only through Tamil Nadu. Take the state away and they go.
+check "dropping Tamil Nadu drops the leads nobody holds" "$(hasnt "$rlist3" 'TN Spaced')" ""
+# The website enquiry is different: it was handed to him, so it stays his
+# whatever happens to his territory afterwards. Losing a lead you are already
+# working because the office redrew a boundary would be the wrong behaviour.
+check "but a lead already assigned to him stays" "$(has "$rlist3" 'Website Enquiry TN')" "$rlist3"
 check "Kerala stays" "$(has "$rlist3" 'KL Misspelt')" ""
 awebp "/users/$RAVI" "{\"name\":\"Ravi South\",\"phone\":\"9000000301\",\"role\":\"sales\",\"active\":true,\"state_ids\":[]}" PUT > /dev/null
 empty=$(appg "$RT" /leads)
 check "with no states left, only what is assigned to them" "$(hasnt "$empty" 'KL Misspelt')" "$empty"
+check "which still includes the one handed to him" "$(has "$empty" 'Website Enquiry TN')" "$empty"
 
 echo "== 9. saving a user without the field leaves their states alone"
 awebp "/users/$GUNA" "{\"name\":\"Guna North\",\"phone\":\"9000000302\",\"role\":\"sales\",\"active\":true}" PUT > /dev/null
@@ -173,7 +198,7 @@ left=$(awebg "/leads?q=90000002")
 check "test leads gone" "$(hasnt "$left" '900000020')" "$left"
 searchable=$(awebg "/leads?q=a&state=none")
 check "search and the state filter still answer together" "$(has "$searchable" '"meta"')" "$searchable"
-rm -f "$JAR"
+unpark
 
 echo
 if [ "$fails" -eq 0 ]; then echo "all checks passed"; else echo "$fails FAILURE(S)"; fi
